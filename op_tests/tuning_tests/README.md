@@ -18,6 +18,7 @@ Minimal test suite for validating the aiter tuning infrastructure.
 | `test_fmoe_tune_dispatch.py` | 1 | No | `FmoeTuner.tune()` generator dispatch, opus/FlyDSL shape filters, grouped and MXFP4 candidate selection, the MXFP4 shape worker's default device, `result_to_csv` |
 | `test_fmoe_e2e_tune.py` | 1 | No | FlyDSL gfx942 `--e2e_tune` on stubbed timings: configs tried per shape, a failed config never wins, the winner must beat the baseline, whole-MoE TFLOPS and bandwidth, existing rows kept unless replaced |
 | `test_fmoe_routing_seed.py` | 1 | No | Random routing number `routing_seed` in the fmoe input generators: routing 0 is the routing used so far, routings 1 and up do not depend on earlier draws, every generator passes it down, FlyDSL v2 gets `generate_data`'s routing, EP rejects a second routing; `--bench-routings` parsing |
+| `test_fmoe_whole_op_rank.py` | 1 | No | Whole-operator ranking of the fmoe winner (`--rank-draws`): the best config of each block_m and the default heuristic run on routings 0..N-1, the lowest mean wins, a heuristic win writes no row, a failed run never wins, and when the kernel-time winner is kept (EP, `TUNE_MOE_EXPERT_BALANCE`, power policy, `--swiglu_limit`) |
 | `test_fmoe_calculate.py` | 1 | No | `FmoeTuner.calculate` TFLOPS and bandwidth: first GEMM for stage1, second GEMM for stage2, whole MoE for any other stage, `(0, 0)` for an invalid time |
 | `test_fmoe_tag_rows.py` | 1 | No | `FmoeTuner` tuned rows by `_tag`: which rows a run with or without `--swiglu_limit` keeps, replaces and skips |
 | `test_fmoe_ck_swiglu_limit.py` | 1 | No | `--swiglu_limit` in the CK two-stage candidates: stage-1 kwargs, torch reference and compare of both stages, only for FP8 `per_1x128`, `per_Token` and `per_Tensor` |
@@ -88,6 +89,7 @@ python3 -m unittest op_tests.tuning_tests.test_csv_validation \
   op_tests.tuning_tests.test_fmoe_e2e_tune \
   op_tests.tuning_tests.test_fmoe_calculate \
   op_tests.tuning_tests.test_fmoe_routing_seed \
+  op_tests.tuning_tests.test_fmoe_whole_op_rank \
   op_tests.tuning_tests.test_fmoe_tag_rows \
   op_tests.tuning_tests.test_fmoe_ck_swiglu_limit \
   op_tests.tuning_tests.test_fmoe_aiter_import \

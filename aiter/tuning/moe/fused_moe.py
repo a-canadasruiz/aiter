@@ -4,9 +4,11 @@
 """Fused MoE tuner: CLI, the loop over backends, stage pairing and the winner."""
 
 import argparse
+import copy
 import os
 import re
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any, ClassVar
 
@@ -114,7 +116,14 @@ from aiter.tuning.moe.reference import (
     torch_moe_blockscale,
     torch_moe_test,
 )
-from aiter.tuning.moe.routing import routing_score
+from aiter.tuning.moe.routing import TUNE_MOE_EXPERT_BALANCE, routing_score
+from aiter.tuning.moe.whole_op import (
+    RANK_DRAWS,
+    best_per_block_m,
+    pick,
+    shape_frame,
+    table_frame,
+)
 from aiter.utility import fp4_utils
 from aiter.utility.base_tuner import TunerCommon
 from aiter.utility.mp_tuner import mp_tuner
@@ -358,8 +367,17 @@ class FmoeTuner(TunerCommon):
             default=None,
             help="Comma-separated routings --run_config / --compare time the "
             "operator on; e2e_us is the mean. Default 0, the routing every "
-            "candidate is tuned on; the tuner retimes on 1 and 2, so 10 and up "
+            "candidate is tuned on; the tuner also times 1 and 2, so 10 and up "
             "are routings it never sees.",
+        )
+        self.parser.add_argument(
+            "--rank-draws",
+            type=int,
+            default=None,
+            help="Routings the whole operator is timed on to pick the winner: the "
+            "best config of each block_m and the default heuristic run fused_moe "
+            f"on routings 0 .. N-1 and the lowest mean wins (default {RANK_DRAWS}; "
+            "1 keeps the kernel-time winner). Default fmoe tuner only.",
         )
 
     def parse_args(self) -> argparse.Namespace:
@@ -407,6 +425,17 @@ class FmoeTuner(TunerCommon):
             self.parser.error(
                 "--bench-routings applies to --run_config / --compare / --e2e_tune"
             )
+        args.rank_draws = getattr(args, "rank_draws", None)
+        if args.rank_draws is not None:
+            if args.rank_draws < 1:
+                self.parser.error("--rank-draws must be >= 1")
+            if args.rank_draws > 1 and (
+                args.ep_size or args.grouped_gemm or args.mxfp4_flydsl or args.e2e_tune
+            ):
+                self.parser.error(
+                    "--rank-draws applies to the default fmoe tuner only, not "
+                    "--ep-size / --grouped-gemm / --mxfp4-flydsl / --e2e_tune"
+                )
         if getattr(args, "fast_scan", False) and not self.SUPPORTS_FAST_SCAN:
             self.parser.error("--fast-scan requires --mxfp4-flydsl")
         if not hasattr(args, "fast_scan"):
@@ -1225,6 +1254,92 @@ class FmoeTuner(TunerCommon):
         else:
             return rets
 
+    def _rank_draws(self, args):
+        """Routings the whole operator is timed on to pick a winner (1: none)."""
+        draws = getattr(args, "rank_draws", None)
+        draws = RANK_DRAWS if draws is None else draws
+        if draws == 1:
+            return 1
+        if args.ep_size:
+            reason = "--ep-size tunes on its --ep-seed routing"
+        elif TUNE_MOE_EXPERT_BALANCE:
+            reason = "TUNE_MOE_EXPERT_BALANCE tunes on a balanced routing"
+        elif self.policy_for(args).measures_power:
+            reason = "the power policy ranks by energy"
+        elif self.swiglu_limit is not None:
+            reason = "--swiglu_limit: run_config runs unclamped"
+        else:
+            return draws
+        print(f"[tune] winner by kernel times only: {reason}")
+        return 1
+
+    def _run_config_with_table(self, args, shape, table):
+        """``run_config`` of the one-row ``shape`` with ``table`` as the tuned CSV."""
+        import aiter.fused_moe as fmoe_module
+        from aiter.jit.core import AITER_CONFIGS
+
+        old_env = os.environ.get("AITER_CONFIG_FMOE")
+        old_fp8 = getattr(fmoe_module, "cfg_2stages_stage2_fp8", None)
+        old_untunedf = self.untunedf
+        os.environ["AITER_CONFIG_FMOE"] = table
+        self._clear_op_caches()
+        AITER_CONFIGS.get_config_file.cache_clear()
+        self.untunedf = shape
+        try:
+            return self.run_config(args)[0]
+        finally:
+            self.untunedf = old_untunedf
+            if old_env is None:
+                os.environ.pop("AITER_CONFIG_FMOE", None)
+            else:
+                os.environ["AITER_CONFIG_FMOE"] = old_env
+            self._clear_op_caches()
+            fmoe_module.cfg_2stages_stage2_fp8 = old_fp8
+            AITER_CONFIGS.get_config_file.cache_clear()
+
+    def _rank_by_whole_op(self, key, ranked, best_one, draws, args):
+        """The winner of the whole operator on ``draws`` routings: the best
+        config of each block_m against the default heuristic. None when the
+        heuristic wins (no row); ``best_one`` when nothing runs."""
+        cands = best_per_block_m(ranked)
+        cols = [c for c in self.columns if c in ranked.columns]
+        shape = shape_frame(self.keys, key)
+        bench_args = copy.copy(args)
+        bench_args.bench_routings = list(range(draws))
+        print(
+            f"[rank] {len(cands)} block_m winners and the default heuristic on "
+            f"{draws} routings"
+        )
+        results = []
+        with tempfile.TemporaryDirectory(prefix="fmoe-rank-") as tmp:
+            for n, (_, row) in enumerate([*cands.iterrows(), (None, None)]):
+                path = os.path.join(tmp, f"table{n}.csv")
+                table_frame(cols, [] if row is None else [row[cols]]).to_csv(
+                    path, index=False
+                )
+                result = self._run_config_with_table(bench_args, shape, path)
+                results.append(result)
+                label = (
+                    "default heuristic"
+                    if row is None
+                    else f"block_m={row['block_m']} {row['kernelName1']} / "
+                    f"{row['kernelName2']} (kernel us {row['us']})"
+                )
+                print(
+                    f"  [rank] {label}: e2e_us={result['e2e_us']:.2f} "
+                    f"status={result['status']}"
+                )
+        winner = pick(results)
+        if winner is None:
+            print("  [rank] nothing ran; keeping the kernel-time winner")
+            return best_one
+        if winner == len(cands):
+            print("  [rank] the default heuristic wins: no row for this shape")
+            return None
+        chosen = cands.iloc[winner].copy()
+        print(f"  [rank] the whole operator picks block_m={chosen['block_m']}")
+        return chosen
+
     def result_to_csv(self, results, file, concat=False):
         old_tunedf = self.get_tuned_gemm_list(file)
         other_tag_df = None
@@ -1303,6 +1418,7 @@ class FmoeTuner(TunerCommon):
         from collections import defaultdict
 
         policy = self.policy_for(args)
+        draws = self._rank_draws(args)
         if not getattr(args, "profile_file", ""):
             ranked_file = policy.profile_file(self.get_out_file(args.tune_file))
             if ranked_file:
@@ -2110,6 +2226,10 @@ class FmoeTuner(TunerCommon):
                     f"{latency_one['us']} us, "
                     f"tflops_per_w={latency_one.get('tflops_per_w', float('nan'))}"
                 )
+            if draws > 1:
+                best_one = self._rank_by_whole_op(key, ranked, best_one, draws, args)
+                if best_one is None:
+                    continue
             best_one["act_type"] = str(best_one["act_type"])
             best_one["q_type"] = str(best_one["q_type"])
             best_one["dtype"] = str(best_one["dtype"])

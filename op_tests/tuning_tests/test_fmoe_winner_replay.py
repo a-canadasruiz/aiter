@@ -153,7 +153,9 @@ class TestFmoeWinnerReplay(unittest.TestCase):
         self.tuner = m.FmoeTuner(
             "replayFmoe", KEYS, RESULT_LIST + ["nt"], "winner replay"
         )
-        with mock.patch.object(sys, "argv", ["gemm_moe_tune.py"]):
+        # The kernel-time winner; the whole-operator ranking runs fused_moe.
+        argv = ["gemm_moe_tune.py", "--rank-draws", "1"]
+        with mock.patch.object(sys, "argv", argv):
             self.args = self.tuner.parse_args()
         # FmoeTuner's own default, not TunerCommon's 0.05.
         self.assertEqual(self.args.errRatio, 0.1)
@@ -263,6 +265,39 @@ class TestFmoeWinnerReplay(unittest.TestCase):
         # The profile dump keeps rejected rows and formats err on its own path.
         rejected = self.profile[self.profile["kernelName"] == "s1_err_high"]
         self.assertEqual(rejected["err"].tolist(), ["11.0%"])
+
+    def test_whole_op_ranking_replaces_the_kernel_time_winner(self):
+        self.args.rank_draws = 3
+        results = [
+            self.cand("stage1", "s1_32", 2.0, bm=32),
+            self.cand("stage2", "s2_32", 1.0, bm=32),
+            self.cand("stage1", "s1_64", 1.0, bm=64),
+            self.cand("stage2", "s2_64", 1.5, bm=64),
+        ]
+        seen = {}
+
+        def rank(key, ranked, best_one, draws, args):
+            seen.update(
+                key=key,
+                blocks=set(ranked["block_m"]),
+                best=(best_one["block_m"], best_one["us"]),
+                draws=draws,
+            )
+            return ranked[ranked["block_m"] == 32].iloc[0].copy()
+
+        with mock.patch.object(self.tuner, "_rank_by_whole_op", side_effect=rank):
+            out = self.replay(results)
+        self.assertEqual(
+            seen, {"key": self.shape, "blocks": {32, 64}, "best": (64, 2.5), "draws": 3}
+        )
+        self.assertEqual(len(out), 1)
+        self.assertEqual(
+            (out.iloc[0]["block_m"], out.iloc[0]["kernelName1"]), (32, "s1_32")
+        )
+        self.assertEqual(out.iloc[0]["act_type"], str(self.ActivationType.Silu))
+
+        with mock.patch.object(self.tuner, "_rank_by_whole_op", return_value=None):
+            self.assertTrue(self.replay(results).empty)
 
     def test_nan_error_is_dropped(self):
         # nan <= errRatio is false, so a NaN reading does not pass the filter.
