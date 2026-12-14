@@ -41,6 +41,13 @@ from aiter.utility import fp4_utils
 from aiter.utility.fp4_utils import moe_mxfp4_sort
 
 
+def _check_ep_routing(ep, routing_seed):
+    if ep and routing_seed:
+        raise ValueError(
+            f"EP mode is tuned on one routing (--ep-seed); got routing_seed={routing_seed}"
+        )
+
+
 def _v2_gen_ep(
     token,
     model_dim,
@@ -215,8 +222,10 @@ def generate_v2_stage1_data(
     act_type,
     ep=0,
     ep_seed=0,
+    routing_seed=0,
     device="cuda",
 ):
+    _check_ep_routing(ep, routing_seed)
     # Build the SAME inputs the runtime v2 gemm1 path consumes:
     # aiter/fused_moe.py:_flydsl_stage1_wrapper -> flydsl_moe_stage1(
     #   a=a1_qt, w1=w1_qt_shuf, w1_scale=w1_scale_shuf, a1_scale=a1_scale_sort,
@@ -253,6 +262,7 @@ def generate_v2_stage1_data(
                 activation=act_type,
                 situ_beta=DEFAULT_SITUV2_BETA,
                 situ_linear_beta=DEFAULT_SITUV2_LINEAR_BETA,
+                routing_seed=routing_seed,
             )
     if ep:
         v = _v2_build_inputs_ep(d, model_dim, inter_dim, blockM)
@@ -353,8 +363,10 @@ def generate_v2_stage2_data(
     act_type,
     ep=0,
     ep_seed=0,
+    routing_seed=0,
     device="cuda",
 ):
+    _check_ep_routing(ep, routing_seed)
     if ep:
         d = _v2_gen_ep(
             token,
@@ -384,6 +396,7 @@ def generate_v2_stage2_data(
             activation=act_type,
             situ_beta=DEFAULT_SITUV2_BETA,
             situ_linear_beta=DEFAULT_SITUV2_LINEAR_BETA,
+            routing_seed=routing_seed,
         )
         v = _v2_build_inputs(d, token, model_dim, inter_dim, expert, topk, blockM)
     _v2_populate_stage2(d, v, token, topk, blockM)

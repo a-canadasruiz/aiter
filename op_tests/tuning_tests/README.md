@@ -17,6 +17,7 @@ Minimal test suite for validating the aiter tuning infrastructure.
 | `test_fmoe_winner_replay.py` | 1 | No | `FmoeTuner.post_process` winner on hand-made results: filters, stage pairing, ties, power ranking, fairness costs, FLAT head-to-head (timing replaced) |
 | `test_fmoe_tune_dispatch.py` | 1 | No | `FmoeTuner.tune()` generator dispatch, opus/FlyDSL shape filters, grouped and MXFP4 candidate selection, the MXFP4 shape worker's default device, `result_to_csv` |
 | `test_fmoe_e2e_tune.py` | 1 | No | FlyDSL gfx942 `--e2e_tune` on stubbed timings: configs tried per shape, a failed config never wins, the winner must beat the baseline, whole-MoE TFLOPS and bandwidth, existing rows kept unless replaced |
+| `test_fmoe_routing_seed.py` | 1 | No | Random routing number `routing_seed` in the fmoe input generators: routing 0 is the routing used so far, routings 1 and up do not depend on earlier draws, every generator passes it down, FlyDSL v2 gets `generate_data`'s routing, EP rejects a second routing |
 | `test_fmoe_calculate.py` | 1 | No | `FmoeTuner.calculate` TFLOPS and bandwidth: first GEMM for stage1, second GEMM for stage2, whole MoE for any other stage, `(0, 0)` for an invalid time |
 | `test_fmoe_tag_rows.py` | 1 | No | `FmoeTuner` tuned rows by `_tag`: which rows a run with or without `--swiglu_limit` keeps, replaces and skips |
 | `test_fmoe_ck_swiglu_limit.py` | 1 | No | `--swiglu_limit` in the CK two-stage candidates: stage-1 kwargs, torch reference and compare of both stages, only for FP8 `per_1x128`, `per_Token` and `per_Tensor` |
@@ -33,7 +34,8 @@ validation, shape-collision checks, the mixed-MXFP tuner unit tests, the
 compare logic, the dispatch verification, the one-GPU `mp_tuner` fault and
 worker-death tests, the fused-MoE winner replay, the fused-MoE tune-dispatch
 locks, the FlyDSL gfx942 e2e tune selection, the fused-MoE TFLOPS and
-bandwidth estimate, the fused-MoE `--swiglu_limit` rows and CK candidates, and
+bandwidth estimate, the fused-MoE routing seeds, the fused-MoE
+`--swiglu_limit` rows and CK candidates, and
 the `aiter` import check and the two entry points of the fused-MoE tuner.
 
 The full Level 0+1 workflow repeats the broader CPU suite on its daily/manual
@@ -85,6 +87,7 @@ python3 -m unittest op_tests.tuning_tests.test_csv_validation \
   op_tests.tuning_tests.test_fmoe_tune_dispatch \
   op_tests.tuning_tests.test_fmoe_e2e_tune \
   op_tests.tuning_tests.test_fmoe_calculate \
+  op_tests.tuning_tests.test_fmoe_routing_seed \
   op_tests.tuning_tests.test_fmoe_tag_rows \
   op_tests.tuning_tests.test_fmoe_ck_swiglu_limit \
   op_tests.tuning_tests.test_fmoe_aiter_import \
