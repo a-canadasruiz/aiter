@@ -273,6 +273,9 @@ class FmoeTuner(TunerCommon):
     swiglu_limit_tag = ""
     KERNEL_NAME_COLUMNS: ClassVar[tuple[str, ...]] = ("kernelName1", "kernelName2")
     TAG_ROWS_DROPPED: ClassVar[str] = "all"
+    # Shapes the default heuristic won: no row, and tune_summary does not count
+    # them as failed.
+    heuristic_keys: ClassVar[frozenset] = frozenset()
 
     ARG_DEFAULTS: ClassVar[dict[str, Any]] = {
         **TunerCommon.ARG_DEFAULTS,
@@ -1340,6 +1343,25 @@ class FmoeTuner(TunerCommon):
         print(f"  [rank] the whole operator picks block_m={chosen['block_m']}")
         return chosen
 
+    def tune_summary(self, status):
+        if not self.heuristic_keys:
+            return super().tune_summary(status)
+        requested = self.untunedf
+        won = pd.Series(
+            [
+                self.lookup_key(row) in self.heuristic_keys
+                for _, row in requested.iterrows()
+            ],
+            index=requested.index,
+            dtype=bool,
+        )
+        print(f"[rank] {int(won.sum())} shape(s) keep the default heuristic")
+        self.untunedf = requested.loc[~won]
+        try:
+            return super().tune_summary(status)
+        finally:
+            self.untunedf = requested
+
     def result_to_csv(self, results, file, concat=False):
         old_tunedf = self.get_tuned_gemm_list(file)
         other_tag_df = None
@@ -2229,6 +2251,9 @@ class FmoeTuner(TunerCommon):
             if draws > 1:
                 best_one = self._rank_by_whole_op(key, ranked, best_one, draws, args)
                 if best_one is None:
+                    self.heuristic_keys = self.heuristic_keys | {
+                        self.lookup_key(dict(zip(self.keys, key)))
+                    }
                     continue
             best_one["act_type"] = str(best_one["act_type"])
             best_one["q_type"] = str(best_one["q_type"])

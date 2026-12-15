@@ -298,6 +298,23 @@ class TestFmoeWinnerReplay(unittest.TestCase):
 
         with mock.patch.object(self.tuner, "_rank_by_whole_op", return_value=None):
             self.assertTrue(self.replay(results).empty)
+        self.assertEqual(
+            self.tuner.heuristic_keys,
+            {self.tuner.lookup_key(dict(zip(KEYS, self.shape)))},
+        )
+
+    def test_a_shape_the_heuristic_won_does_not_fail_the_tune(self):
+        row = dict(zip(KEYS, self.shape))
+        for col in ("act_type", "dtype", "q_dtype_a", "q_dtype_w", "q_type"):
+            row[col] = str(row[col])
+        self.tuner.untunedf = self.pd.DataFrame([row])
+        self.tuner.tune_start_time = 0.0
+        with contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(SystemExit):
+                self.tuner.tune_summary("Done")
+            self.tuner.heuristic_keys = frozenset({self.tuner.lookup_key(row)})
+            self.tuner.tune_summary("Done")
+        self.assertEqual(len(self.tuner.untunedf), 1)
 
     def test_nan_error_is_dropped(self):
         # nan <= errRatio is false, so a NaN reading does not pass the filter.
